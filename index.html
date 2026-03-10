@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Generatore Prima Nota PDF</title>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
+
+    <style>
+        :root {
+            --primary: #0056b3;
+            --secondary: #5a6d82;
+            --bg: #f8fafd;
+            --card-bg: rgba(255, 255, 255, 0.95);
+            --border: rgba(0, 86, 179, 0.15);
+            --font-main: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+        }
+
+        body { 
+            font-family: var(--font-main); background-color: var(--bg); 
+            margin: 0; padding: 12px; color: #1d1d1f; -webkit-font-smoothing: antialiased;
+        }
+        
+        body::before { 
+            content: ""; position: fixed; top: 0; left: 0; width: 100%; height: 100%; 
+            background: radial-gradient(circle at top right, #e3efff, transparent),
+                        radial-gradient(circle at bottom left, #f0f4f8, transparent);
+            z-index: -1; 
+        }
+
+        h1 { text-align: center; font-size: 24px; font-weight: 800; margin: 10px 0 20px 0; }
+        h2 { color: var(--primary); font-size: 13px; font-weight: 700; text-transform: uppercase; border-bottom: 1px solid var(--border); padding-bottom: 6px; margin-bottom: 15px; }
+
+        .card { 
+            background: var(--card-bg); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); 
+            border-radius: 20px; padding: 18px; border: 1px solid #fff; 
+            box-shadow: 0 10px 30px rgba(0,0,0,0.04); margin-bottom: 15px;
+        }
+
+        label { font-size: 10px; font-weight: 700; color: var(--secondary); display: block; margin-bottom: 5px; text-transform: uppercase; }
+        input[type="file"] { 
+            font-family: var(--font-main); width: 100%; padding: 14px; background: #fff; 
+            border: 1px solid var(--border); border-radius: 12px; font-size: 14px; 
+            margin-bottom: 12px; box-sizing: border-box; color: #1d1d1f;
+        }
+        
+        button { 
+            font-family: var(--font-main); background: var(--primary); color: white; border: none; 
+            padding: 16px; width: 100%; border-radius: 14px; font-size: 16px; font-weight: 700; cursor: pointer;
+            opacity: 0.5; pointer-events: none; transition: opacity 0.3s;
+        }
+        button.active { opacity: 1; pointer-events: auto; }
+        button.btn-export { background: #d32f2f; margin-top: 10px; } /* Rosso per il PDF */
+
+        table { width: 100%; border-collapse: collapse; font-size: 11px; }
+        th { text-align: left; padding: 8px; border-bottom: 2px solid var(--primary); color: var(--primary); font-size: 10px; text-transform: uppercase; }
+        td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+        .num-col { text-align: right; font-weight: 600; white-space: nowrap; }
+        .cat-badge { font-size: 9px; font-weight: 800; background: #f0f2f5; padding: 3px 6px; border-radius: 4px; color: var(--secondary); }
+
+        .table-wrapper { overflow-x: auto; max-height: 400px; display: none; }
+    </style>
+</head>
+<body>
+
+    <h1>Prima Nota Auto</h1>
+
+    <div class="app-container">
+        
+        <div class="card">
+            <h2>1. Carica Estratto Conto</h2>
+            <label>Seleziona il CSV della Banca</label>
+            <input type="file" id="csvFileInput" accept=".csv">
+            <p id="statusMsg" style="font-size: 12px; color: var(--secondary); text-align: center; margin-top: 5px;">In attesa del file...</p>
+        </div>
+
+        <div class="card">
+            <h2>2. Esporta per il Commercialista</h2>
+            <button id="btnPdf" class="btn-export" onclick="generaPDF()">📄 Scarica PDF Prima Nota</button>
+        </div>
+
+        <div class="card">
+            <h2>Anteprima Dati</h2>
+            <div class="table-wrapper" id="tableContainer">
+                <table id="previewTable">
+                    <thead>
+                        <tr>
+                            <th>Data</th>
+                            <th>Operazione</th>
+                            <th>Categoria</th>
+                            <th style="text-align: right;">Entrate B.</th>
+                            <th style="text-align: right;">Uscite B.</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let datiElaborati = [];
+
+        // --- MOTORE DI CATEGORIZZAZIONE E FORMATTAZIONE ---
+        function formattaValuta(num) {
+            if (num === null || num === undefined || num === 0) return "";
+            let parts = Math.abs(num).toFixed(2).split(".");
+            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+            return parts.join(",") + " €";
+        }
+
+        function categorizza(desc, caus, imp) {
+            desc = (desc || "").toUpperCase();
+            caus = (caus || "").toUpperCase();
+            
+            if (desc.includes('EMOLUMENTI') || desc.includes('COMPENSO') || desc.includes('EMOLUMENTO')) return 'PERSONALE';
+            if (desc.includes('LIBERTAS') || desc.includes('GARA') || desc.includes('AFFILIAZION')) return 'AFFILIAZIONI';
+            if (caus.includes('COMMISSION') || caus.includes('SPESE') || desc.includes('CANONE') || caus.includes('IMPOSTA') || caus.includes('MASTERCARD') || desc.includes('CARTA N.') || caus.includes('POS ')) return 'BANCA';
+            if (desc.includes('FATTURA') || desc.includes('FATT.') || desc.includes('OKPUBBLICITA') || desc.includes('LOCAZIONE') || desc.includes('AFFITTO')) return 'FORNITORI / LOCAZIONE';
+            if (imp > 0) return 'QUOTE';
+            return 'ALTRO';
+        }
+
+        function parseDataInt(dataStr) {
+            const p = dataStr.split('/');
+            return new Date(p[2], p[1]-1, p[0]).getTime();
+        }
+
+        // --- LETTURA FILE CSV ---
+        document.getElementById('csvFileInput').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if(!file) return;
+            
+            document.getElementById('statusMsg').innerText = "Elaborazione in corso...";
+            const reader = new FileReader();
+            
+            reader.onload = function(event) {
+                const lines = event.target.result.split(/\r?\n/);
+                let righeValide = [];
+
+                lines.forEach((line, i) => {
+                    if (i === 0 || !line.trim()) return;
+                    
+                    // Pulisce e divide le colonne separate da punto e virgola
+                    const cols = line.split(';').map(c => c.trim().replace(/^"|"$/g, ''));
+                    
+                    if (cols.length >= 5) {
+                        const data = cols[0];
+                        const causale = cols[2] || "";
+                        const descrizione = cols[3] || "";
+                        let importoStr = cols[4].replace('+', '').replace('.', '').replace(',', '.');
+                        let importoNum = parseFloat(importoStr) || 0;
+
+                        // Esclude le righe del Saldo
+                        if(!causale.toUpperCase().includes('SALDO')) {
+                            righeValide.push({
+                                dataObj: parseDataInt(data),
+                                dataStr: data,
+                                operazione: (descrizione.length > 2) ? descrizione : causale,
+                                causaleOrig: causale,
+                                importoNum: importoNum
+                            });
+                        }
+                    }
+                });
+
+                // Ordinamento per data crescente
+                righeValide.sort((a, b) => a.dataObj - b.dataObj);
+
+                datiElaborati = [];
+                let tbodyHtml = "";
+
+                // Generazione colonne contrapposte
+                righeValide.forEach((r, idx) => {
+                    let cat = categorizza(r.operazione, r.causaleOrig, r.importoNum);
+                    
+                    let entrataCassa = null, uscitaCassa = null;
+                    let entrataBanca = r.importoNum > 0 ? r.importoNum : null;
+                    let uscitaBanca = r.importoNum < 0 ? Math.abs(r.importoNum) : null;
+
+                    datiElaborati.push({
+                        n: idx + 1,
+                        data: r.dataStr,
+                        operazione: r.operazione,
+                        categoria: cat,
+                        entrataCassa: entrataCassa,
+                        uscitaCassa: uscitaCassa,
+                        entrataBanca: entrataBanca,
+                        uscitaBanca: uscitaBanca
+                    });
+
+                    // Popola l'anteprima HTML
+                    tbodyHtml += `<tr>
+                        <td>${r.dataStr}</td>
+                        <td style="max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${r.operazione}</td>
+                        <td><span class="cat-badge">${cat}</span></td>
+                        <td class="num-col" style="color: green;">${formattaValuta(entrataBanca)}</td>
+                        <td class="num-col" style="color: red;">${formattaValuta(uscitaBanca)}</td>
+                    </tr>`;
+                });
+
+                document.querySelector('#previewTable tbody').innerHTML = tbodyHtml;
+                document.getElementById('tableContainer').style.display = 'block';
+                document.getElementById('btnPdf').classList.add('active');
+                document.getElementById('statusMsg').innerText = `✅ Elaborate ${datiElaborati.length} operazioni. Pronto per il PDF.`;
+            };
+            
+            // Prova a leggere il file con codifica latin1 (comune per banche italiane)
+            reader.readAsText(file, 'ISO-8859-1'); 
+        });
+
+        // --- GENERAZIONE PDF ---
+        function generaPDF() {
+            if(datiElaborati.length === 0) return;
+            
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF('landscape'); // Formato orizzontale per far entrare 8 colonne
+            
+            doc.setFontSize(14);
+            doc.text("Prima Nota Commercialista", 14, 15);
+            doc.setFontSize(10);
+            doc.text("Generato automaticamente il " + new Date().toLocaleDateString('it-IT'), 14, 22);
+
+            // Preparazione dei dati per autoTable
+            const tableData = datiElaborati.map(row => [
+                row.n,
+                row.data,
+                row.operazione,
+                row.categoria,
+                formattaValuta(row.entrataCassa),
+                formattaValuta(row.uscitaCassa),
+                formattaValuta(row.entrataBanca),
+                formattaValuta(row.uscitaBanca)
+            ]);
+
+            doc.autoTable({
+                startY: 28,
+                head: [['N.', 'DATA', 'OPERAZIONI', 'CATEGORIA', 'ENTRATE CASSA', 'USCITE CASSA', 'ENTRATE BANCA', 'USCITE BANCA']],
+                body: tableData,
+                theme: 'striped',
+                headStyles: { fillColor: [0, 86, 179], textColor: 255, fontSize: 8, halign: 'center' },
+                bodyStyles: { fontSize: 8 },
+                columnStyles: {
+                    0: { halign: 'center', cellWidth: 10 }, // N.
+                    1: { halign: 'center', cellWidth: 20 }, // Data
+                    2: { cellWidth: 80 },                   // Operazioni (più larga)
+                    3: { halign: 'center', cellWidth: 30 }, // Categoria
+                    4: { halign: 'right', cellWidth: 25 },  // Entrate Cassa
+                    5: { halign: 'right', cellWidth: 25 },  // Uscite Cassa
+                    6: { halign: 'right', cellWidth: 25 },  // Entrate Banca
+                    7: { halign: 'right', cellWidth: 25 }   // Uscite Banca
+                },
+                styles: { overflow: 'linebreak' }
+            });
+
+            doc.save("Prima_Nota_Commercialista.pdf");
+        }
+    </script>
+</body>
+</html>
